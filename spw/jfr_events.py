@@ -24,7 +24,7 @@ def jfr_tool_path(java_executable: Path | None, explicit: Path | None) -> Path |
     return None
 
 
-def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: Iterable[str], *, stack_depth: int | None = None) -> tuple[list[dict[str, Any]], str | None]:
+def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: Iterable[str]) -> tuple[list[dict[str, Any]], str | None]:
     """Read the requested JFR event types from a recording via `jfr print --json`.
 
     Each returned dict is the event's `values` payload with its event
@@ -44,13 +44,11 @@ def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: I
     `"jfr_print_output_too_large"` (out of memory: about 3 KB of JSON per
     stack frame), or `"jfr_print_output_unparseable"`.
 
-    `stack_depth`: `jfr print` gives only the top 5 frames of a stack unless told otherwise, in JSON too (JDK 25, 2026-12-23).
+    `jfr print` gives only the top 5 frames of a stack unless told otherwise, in JSON too (JDK 25, 2026-12-23);
+    `stack_samples.read_samples` gives them all.
     """
 
-    command = [str(jfr_tool), "print", "--events", ",".join(sorted(set(event_types))), "--json"]
-    if stack_depth is not None:
-        command += ["--stack-depth", str(stack_depth)]
-    command.append(str(recording_path))
+    command = [str(jfr_tool), "print", "--events", ",".join(sorted(set(event_types))), "--json", str(recording_path)]
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=180, check=True)
     except FileNotFoundError:

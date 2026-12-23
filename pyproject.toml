@@ -15,7 +15,7 @@ spw = "spw.cli:main"
 include = ["spw*"]
 
 [tool.setuptools.package-data]
-spw = ["jfc/*.jfc"]
+spw = ["jfc/*.jfc", "java/*.java"]
 
 [tool.ruff]
 target-version = "py315"

@@ -11,7 +11,8 @@ from unittest.mock import patch
 import spw
 from spw import cli
 from spw.gene_cost import MIN_SAMPLES, measure, ownership_problem
-from spw.gene_manifest import evidence_problems, gene_classes, identity
+from spw.gene_manifest import evidence_header, evidence_problems, gene_classes, identity
+from spw.stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Sample, parse, read_samples
 
 ROOT = Path(__file__).resolve().parent.parent
 GENE = "data.scripts.FxSpawner"
@@ -20,13 +21,11 @@ GENE = "data.scripts.FxSpawner"
 CLASSES = {GENE: True}
 
 
-def sample(*classes: str, thread: str = "main", cut: bool = False, native: bool = False) -> dict:
-    frames = [{"method": {"type": {"name": name}, "name": "run"}} for name in classes]
-    return {"type": "jdk.NativeMethodSample" if native else "jdk.ExecutionSample", "sampledThread": {"javaName": thread},
-            "stackTrace": {"truncated": cut, "frames": frames}}
+def sample(*classes: str, thread: str = "main", cut: bool = False, native: bool = False) -> Sample:
+    return Sample(NATIVE_SAMPLE if native else JAVA_SAMPLE, (thread, 1), classes, cut)
 
 
-def session(*special: dict) -> list[dict]:
+def session(*special: Sample) -> list[Sample]:
     return [*special, *[sample("com.fs.Engine")] * MIN_SAMPLES]
 
 
@@ -35,7 +34,7 @@ def ownership(*owners: str, mods: tuple = (("host", True),), findings: tuple = (
             "mods": [{"local_id": mod, "enabled": enabled} for mod, enabled in mods]}
 
 
-def cost_of(events: list[dict], owned: dict | None = None, classes: dict[str, bool] | None = None, failure: str | None = None) -> dict:
+def cost_of(events: list[Sample], owned: dict | None = None, classes: dict[str, bool] | None = None, failure: str | None = None) -> dict:
     return measure(events, failure, CLASSES if classes is None else classes, "host", ownership("host") if owned is None else owned)
 
 
@@ -65,6 +64,15 @@ class MeasureTests(unittest.TestCase):
         cost = cost_of(session())
         self.assertEqual(cost["verdict"], "UNKNOWN")
         self.assertIn("cheap, idle or not in the session", cost["reasons"][0])
+
+    def test_no_gene_sample_is_a_bound_when_the_gene_was_seen_working(self) -> None:
+        cost = measure(session(), None, CLASSES, "host", ownership("host"), seen_working=True)
+        self.assertEqual((cost["verdict"], cost["share_not_seen_below"]), ("PASS", 0.003))
+        cut = measure(session(*[sample("com.fs.Engine", cut=True)] * 5), None, CLASSES, "host", ownership("host"), seen_working=True)
+        self.assertEqual(cut["share_not_seen_below"], round(8 / (MIN_SAMPLES + 5), 6))  # a cut stack may be the gene's
+        native = measure(session(sample(GENE, native=True)), None, CLASSES, "host", ownership("host"), seen_working=True)
+        self.assertEqual(native["verdict"], "UNKNOWN")
+        self.assertIsNone(cost_of(session(sample(GENE)))["share_not_seen_below"])
 
     def test_stacks_cut_short_give_a_range_and_many_give_unknown(self) -> None:
         few = cost_of(session(sample(GENE), sample("com.fs.Engine", cut=True), sample(GENE, cut=True)))
@@ -145,32 +153,61 @@ class ManifestTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def _run(self, root: Path, gene: object, events: list[dict], owned: object = None) -> tuple[int, list[Path], dict]:
+    def _run(self, root: Path, gene: object, events: list[Sample], owned: object = None, in_play: object = None) -> tuple[int, list[Path]]:
         (root / "gene.json").write_text(json.dumps(gene), encoding="utf-8")
         (root / "x.jfr").write_bytes(b"jfr")
         (root / "mod-ownership.json").write_text(json.dumps(ownership("host") if owned is None else owned), encoding="utf-8")
-        with patch("spw.cli.read_events_with_status", return_value=(events, None)) as read:
-            code = cli.main(["gene-cost", str(root / "x.jfr"), "--gene", str(root / "gene.json"), "--jfr", str(root / "x.jfr"),
+        (root / "in-play.json").write_text(json.dumps(in_play), encoding="utf-8")
+        extra = ["--in-play", str(root / "in-play.json")] if in_play is not None else []
+        with patch("spw.cli.read_samples", return_value=(events, None)):
+            code = cli.main(["gene-cost", str(root / "x.jfr"), "--gene", str(root / "gene.json"), "--java", str(root / "x.jfr"),
                              "--mod", "host",
-                             "--mod-ownership", str(root / "mod-ownership.json"), "--output", str(root / "out"), "--game-version", "0.98.5a-RC10"])
-        return code, sorted((root / "out").glob("*.json")) if (root / "out").is_dir() else [], read.call_args.kwargs if read.called else {}
+                             "--mod-ownership", str(root / "mod-ownership.json"), "--output", str(root / "out"), "--game-version", "0.98.5a-RC10", *extra])
+        return code, sorted((root / "out").glob("*.json")) if (root / "out").is_dir() else []
 
     def test_it_writes_evidence_bridgeforge_reads(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             gene = manifest([CLASS_MEMBER])
-            code, written, asked = self._run(Path(folder), gene, session(sample(GENE)))
+            code, written = self._run(Path(folder), gene, session(sample(GENE)))
             evidence = json.loads(written[0].read_text(encoding="utf-8"))
         self.assertEqual((code, evidence_problems(evidence), evidence["verdict"], evidence["kind"]), (0, [], "PASS", "gene-cost"))
         self.assertEqual((evidence["gene"]["identity"], evidence["cost"]["java"]["inclusive"]), (gene["identity"], 1))
         self.assertEqual((evidence["inputs"][0]["path"], evidence["build"]["game_version"]), ("x.jfr", "0.98.5a-RC10"))
-        self.assertGreater(asked["stack_depth"], 5)
 
     def test_a_manifest_it_cannot_read_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            code, written, _asked = self._run(Path(folder), {**manifest([CLASS_MEMBER]), "identity": "0" * 64}, [])
+            code, written = self._run(Path(folder), {**manifest([CLASS_MEMBER]), "identity": "0" * 64}, [])
             self.assertEqual((code, written), (2, []))
-            code, written, _asked = self._run(Path(folder), manifest([CLASS_MEMBER]), [], {"findings": []})
+            code, written = self._run(Path(folder), manifest([CLASS_MEMBER]), [], {"findings": []})
         self.assertEqual((code, written), (2, []))
+
+    def test_in_play_evidence_must_be_about_this_gene_and_this_session(self) -> None:
+        gene = manifest([CLASS_MEMBER])
+        seen = {**evidence_header("gene-boot", gene, inputs=[], verdict="PASS", version="1", game_version=None),
+                "test_id": "x", "expression": {"verdict": "OBSERVED"}}
+        with tempfile.TemporaryDirectory() as folder:
+            code, written = self._run(Path(folder), gene, session(), in_play=seen)
+            evidence = json.loads(written[0].read_text(encoding="utf-8"))
+        self.assertEqual((code, evidence["verdict"], evidence["cost"]["seen_working"]), (0, "PASS", True))
+        self.assertEqual(evidence["inputs"][-1]["role"], "in-play")
+        for wrong in ({**seen, "test_id": "y"}, {**seen, "expression": {"verdict": "NOT_OBSERVED"}}, {**seen, "expression": None},
+                      {**seen, "verdict": "FAIL"}, {**seen, "gene": {**seen["gene"], "identity": "0" * 64}}, {}, []):
+            with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as folder:
+                self.assertEqual(self._run(Path(folder), gene, session(), in_play=wrong), (2, []))
+
+
+class ReaderTests(unittest.TestCase):
+    OUTPUT = ["C\t1\tcom/fs/Engine", f"C\t2\t{GENE}", "S\t1\t0\t1,2", "S\t2\t1\t1", "T\t1\t7\tmain", "E\tjdk.ExecutionSample\t1\t1",
+              "E\tjdk.NativeMethodSample\t0\t2", "E\tjdk.ExecutionSample\t1\t0", "END\t3"]
+
+    def test_samples_are_read_back(self) -> None:
+        self.assertEqual(parse(self.OUTPUT), ([Sample(JAVA_SAMPLE, ("main", 7), ("com.fs.Engine", GENE), False),
+                                               Sample(NATIVE_SAMPLE, None, ("com.fs.Engine",), True), Sample(JAVA_SAMPLE, ("main", 7), (), False)], None))
+
+    def test_cut_or_damaged_output_gives_no_samples(self) -> None:
+        self.assertEqual(parse(self.OUTPUT[:-1]), ([], "stack_reader_output_incomplete"))
+        self.assertEqual(parse([*self.OUTPUT[:-2], "END\t3"]), ([], "stack_reader_output_incomplete"))
+        self.assertEqual(parse(["E\tjdk.ExecutionSample\t9\t9", "END\t1"]), ([], "stack_reader_output_unparseable"))
 
 
 JDK = Path(os.environ["JAVA_HOME"]) / "bin" if os.environ.get("JAVA_HOME") else None
@@ -191,9 +228,7 @@ class Host {
 @unittest.skipUnless(JAVAC, "needs a JDK (JAVA_HOME or PATH)")
 class RealRecordingTests(unittest.TestCase):
     def test_a_gene_class_far_down_the_stack_is_found(self) -> None:
-        """`jfr print` gives 5 frames by default: the gene class, 20 calls up from the work, was in 0 of 374 samples."""
-        from spw.jfr_events import read_events_with_status
-
+        """`jfr print` gives 5 frames by default: a class 20 calls up from the work was in 0 of 374 samples."""
         tools, suffix = Path(JAVAC).parent, Path(JAVAC).suffix
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -201,7 +236,9 @@ class RealRecordingTests(unittest.TestCase):
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
             subprocess.run([str(tools / f"java{suffix}"), f"-XX:StartFlightRecording=filename={root / 'd.jfr'},settings=profile", "-cp", str(root),
                             "data.scripts.Host"], check=True, capture_output=True)
-            events, failure = read_events_with_status(tools / f"jfr{suffix}", root / "d.jfr", ["jdk.ExecutionSample", "jdk.NativeMethodSample"], stack_depth=1024)
+            events, failure = read_samples(tools / f"java{suffix}", root / "d.jfr")
+            (root / "bad.jfr").write_bytes(b"not a recording")
+            self.assertEqual(read_samples(tools / f"java{suffix}", root / "bad.jfr"), ([], "stack_reader_failed:1"))
         cost = cost_of(events, failure=failure)["java"]
         self.assertGreater(cost["samples"], 0)
         self.assertGreater(cost["inclusive"] / cost["samples"], 0.8)
