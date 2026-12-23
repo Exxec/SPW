@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -12,7 +13,7 @@ import spw
 from spw import cli
 from spw.gene_cost import MIN_SAMPLES, measure, ownership_problem
 from spw.gene_manifest import evidence_header, evidence_problems, gene_classes, identity
-from spw.stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Sample, parse, read_samples
+from spw.stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Reading, Sample, parse, read_samples
 
 ROOT = Path(__file__).resolve().parent.parent
 GENE = "data.scripts.FxSpawner"
@@ -159,7 +160,7 @@ class CommandTests(unittest.TestCase):
         (root / "mod-ownership.json").write_text(json.dumps(ownership("host") if owned is None else owned), encoding="utf-8")
         (root / "in-play.json").write_text(json.dumps(in_play), encoding="utf-8")
         extra = ["--in-play", str(root / "in-play.json")] if in_play is not None else []
-        with patch("spw.cli.read_samples", return_value=(events, None)):
+        with patch("spw.cli.read_samples", return_value=Reading(events, None)):
             code = cli.main(["gene-cost", str(root / "x.jfr"), "--gene", str(root / "gene.json"), "--java", str(root / "x.jfr"),
                              "--mod", "host",
                              "--mod-ownership", str(root / "mod-ownership.json"), "--output", str(root / "out"), "--game-version", "0.98.5a-RC10", *extra])
@@ -198,16 +199,17 @@ class CommandTests(unittest.TestCase):
 
 class ReaderTests(unittest.TestCase):
     OUTPUT = ["C\t1\tcom/fs/Engine", f"C\t2\t{GENE}", "S\t1\t0\t1,2", "S\t2\t1\t1", "T\t1\t7\tmain", "E\tjdk.ExecutionSample\t1\t1",
-              "E\tjdk.NativeMethodSample\t0\t2", "E\tjdk.ExecutionSample\t1\t0", "END\t3"]
+              "E\tjdk.NativeMethodSample\t0\t2", "E\tjdk.ExecutionSample\t1\t0", "END\t3\tclosed"]
 
     def test_samples_are_read_back(self) -> None:
         self.assertEqual(parse(self.OUTPUT), ([Sample(JAVA_SAMPLE, ("main", 7), ("com.fs.Engine", GENE), False),
-                                               Sample(NATIVE_SAMPLE, None, ("com.fs.Engine",), True), Sample(JAVA_SAMPLE, ("main", 7), (), False)], None))
+                                               Sample(NATIVE_SAMPLE, None, ("com.fs.Engine",), True), Sample(JAVA_SAMPLE, ("main", 7), (), False)], None, True))
 
     def test_cut_or_damaged_output_gives_no_samples(self) -> None:
-        self.assertEqual(parse(self.OUTPUT[:-1]), ([], "stack_reader_output_incomplete"))
-        self.assertEqual(parse([*self.OUTPUT[:-2], "END\t3"]), ([], "stack_reader_output_incomplete"))
-        self.assertEqual(parse(["E\tjdk.ExecutionSample\t9\t9", "END\t1"]), ([], "stack_reader_output_unparseable"))
+        self.assertEqual(parse(self.OUTPUT[:-1]), ([], "stack_reader_output_incomplete", True))
+        self.assertFalse(parse([*self.OUTPUT[:-1], "END\t3\topen"]).closed)
+        self.assertEqual(parse([*self.OUTPUT[:-2], "END\t3\tclosed"]), ([], "stack_reader_output_incomplete", True))
+        self.assertEqual(parse(["E\tjdk.ExecutionSample\t9\t9", "END\t1\tclosed"]), ([], "stack_reader_output_unparseable", True))
 
 
 JDK = Path(os.environ["JAVA_HOME"]) / "bin" if os.environ.get("JAVA_HOME") else None
@@ -236,12 +238,30 @@ class RealRecordingTests(unittest.TestCase):
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
             subprocess.run([str(tools / f"java{suffix}"), f"-XX:StartFlightRecording=filename={root / 'd.jfr'},settings=profile", "-cp", str(root),
                             "data.scripts.Host"], check=True, capture_output=True)
-            events, failure = read_samples(tools / f"java{suffix}", root / "d.jfr")
+            events, failure, closed = read_samples(tools / f"java{suffix}", root / "d.jfr")
             (root / "bad.jfr").write_bytes(b"not a recording")
-            self.assertEqual(read_samples(tools / f"java{suffix}", root / "bad.jfr"), ([], "stack_reader_failed:1"))
+            self.assertEqual(read_samples(tools / f"java{suffix}", root / "bad.jfr"), ([], "stack_reader_failed:1", True))
+        self.assertTrue(closed)
         cost = cost_of(events, failure=failure)["java"]
         self.assertGreater(cost["samples"], 0)
         self.assertGreater(cost["inclusive"] / cost["samples"], 0.8)
+
+    def test_the_recording_of_a_killed_game_is_read(self) -> None:
+        """BridgeForge's harness ends the game by killing it (P1COST to P3COST-RC10-20261223): the recording is never closed."""
+        tools, suffix = Path(JAVAC).parent, Path(JAVAC).suffix
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            root = Path(folder)
+            (root / "FxSpawner.java").write_text(DEEP.replace("+ 2000", "+ 60000"), encoding="utf-8")
+            subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
+            game = subprocess.Popen([str(tools / f"java{suffix}"), "-XX:StartFlightRecording=settings=profile", "-XX:FlightRecorderOptions=repository="
+                                     + str(root / "repo") + ",preserve-repository=true", "-cp", str(root), "data.scripts.Host"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(5)
+            game.kill()
+            game.wait()
+            reading = read_samples(tools / f"java{suffix}", next((root / "repo").glob("*/*.jfr")))
+        self.assertEqual((reading.failure, reading.closed), (None, False))
+        self.assertGreater(len(reading.samples), 0)
 
 
 if __name__ == "__main__":

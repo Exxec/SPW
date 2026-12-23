@@ -399,8 +399,8 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
         print("spw: " + "; ".join(problems), file=sys.stderr)
         return 2
 
-    samples, failure = read_samples(args.java, recording)
-    cost = measure(samples, failure, gene_classes(gene), args.mod, ownership, seen_working=in_play is not None)
+    reading = read_samples(args.java, recording)
+    cost = measure(reading.samples, reading.failure, gene_classes(gene), args.mod, ownership, seen_working=in_play is not None)
     recorded = _hash_file(recording)
     inputs = [{"role": "recording", "path": recording.name, "sha256": recorded},
               {"role": "mod-ownership", "path": args.mod_ownership.name, "sha256": _hash_file(args.mod_ownership)}]
@@ -411,7 +411,7 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     target = output / f"gene-cost-{gene['identity'][:16]}-{recorded[:8]}.json"
-    write_json(target, {**header, "cost": {**cost, "needs_genes": gene["needs"].get("genes", [])}})
+    write_json(target, {**header, "cost": {**cost, "needs_genes": gene["needs"].get("genes", []), "recording_closed": reading.closed}})
 
     print(f"Gene cost: {verdict}" + "".join(f"; {reason}" for reason in cost["reasons"]))
     for thread, row in ((cost.get("java") or {}).get("threads") or {}).items():

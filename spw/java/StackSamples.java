@@ -1,4 +1,5 @@
 import java.io.BufferedWriter;
+import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
@@ -16,9 +17,15 @@ import jdk.jfr.consumer.RecordingFile;
  * The stack samples of a recording, compactly (spw/stack_samples.py runs this file with the tooling JDK's java and reads its output).
  * `jfr print --json` takes about 3 KB per frame, gigabytes for a few minutes of play. Lines, tab-separated:
  * C id class; S id cut(0/1) class-ids (comma-separated, top frame first); T id java-thread-id name; E event thread-id stack-id;
- * and a last line END count, so a reader can tell a whole output from a cut one. Id 0 is "none".
+ * and a last line END count closed|open, so a reader can tell a whole output from a cut one. Id 0 is "none".
+ *
+ * "open": the JVM was killed before it closed the recording. Its last chunk is then marked as still being written, and the JDK's
+ * reader, once it has given every event the chunk holds, waits for more and gives up with STILL_WRITTEN (JDK 25: findNext asks
+ * isLastChunk only when the chunk has no event left). What is missing is at most the last second, which was never written.
  */
 public final class StackSamples {
+    private static final String STILL_WRITTEN = "Recording file is stuck in locked stream state.";
+
     private final Map<String, Integer> classes = new HashMap<>();
     private final Map<String, Integer> stacks = new HashMap<>();
     private final Map<String, Integer> threads = new HashMap<>();
@@ -36,6 +43,7 @@ public final class StackSamples {
 
     private void run(Path recording) throws Exception {
         long count = 0;
+        boolean closed = true;
         try (RecordingFile file = new RecordingFile(recording)) {
             while (file.hasMoreEvents()) {
                 RecordedEvent event = file.readEvent();
@@ -48,8 +56,13 @@ public final class StackSamples {
                 out.print("E\t" + type + "\t" + thread + "\t" + stack + "\n");
                 count++;
             }
+        } catch (IOException e) {
+            if (count == 0 || !STILL_WRITTEN.equals(e.getMessage())) {
+                throw e;
+            }
+            closed = false;
         }
-        out.print("END\t" + count + "\n");
+        out.print("END\t" + count + "\t" + (closed ? "closed" : "open") + "\n");
         if (out.checkError()) {
             throw new IllegalStateException("could not write the samples");
         }

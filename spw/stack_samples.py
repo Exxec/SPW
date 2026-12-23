@@ -19,13 +19,19 @@ class Sample(NamedTuple):
     cut: bool  # the recording has only the top of this stack
 
 
-def parse(lines: Iterable[str]) -> tuple[list[Sample], str | None]:
-    """(samples, why they cannot be trusted or None). Without the END line and its count the output was cut."""
+class Reading(NamedTuple):
+    samples: list[Sample]
+    failure: str | None  # why there are no samples, or None
+    closed: bool = True  # False: the game was killed, so the last second may be missing
+
+
+def parse(lines: Iterable[str]) -> Reading:
+    """The samples, or why they cannot be trusted. Without the END line and its count the output was cut."""
     classes: dict[str, str] = {}
     stacks: dict[str, tuple[bool, tuple[str, ...]]] = {"0": (False, ())}
     threads: dict[str, ThreadIdentity | None] = {"0": None}
     samples: list[Sample] = []
-    ended = None
+    ended, closed = None, True
     try:
         for line in lines:
             kind, *cells = line.rstrip("\r\n").split("\t")
@@ -39,23 +45,23 @@ def parse(lines: Iterable[str]) -> tuple[list[Sample], str | None]:
                 cut, names = stacks[cells[2]]
                 samples.append(Sample(cells[0], threads[cells[1]], names, cut))
             elif kind == "END":
-                ended = int(cells[0])
+                ended, closed = int(cells[0]), cells[1] == "closed"
     except (IndexError, KeyError, ValueError):
-        return [], "stack_reader_output_unparseable"
-    return (samples, None) if ended == len(samples) else ([], "stack_reader_output_incomplete")
+        return Reading([], "stack_reader_output_unparseable")
+    return Reading(samples, None, closed) if ended == len(samples) else Reading([], "stack_reader_output_incomplete")
 
 
-def read_samples(java: Path, recording: Path) -> tuple[list[Sample], str | None]:
+def read_samples(java: Path, recording: Path) -> Reading:
     """Never raises for a bad recording or tool: no samples and a short reason instead, as `read_events_with_status`."""
     command = [str(java), "-Xmx2g", str(READER), str(recording)]
     try:
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, check=False)
         if done.returncode != 0:
-            return [], f"stack_reader_failed:{done.returncode}"
+            return Reading([], f"stack_reader_failed:{done.returncode}")
         return parse(done.stdout.splitlines())
     except subprocess.TimeoutExpired:
-        return [], "stack_reader_timed_out"
+        return Reading([], "stack_reader_timed_out")
     except MemoryError:
-        return [], "stack_reader_output_too_large"
+        return Reading([], "stack_reader_output_too_large")
     except OSError:
-        return [], "stack_reader_os_error"
+        return Reading([], "stack_reader_os_error")
