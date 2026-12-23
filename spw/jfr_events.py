@@ -24,7 +24,7 @@ def jfr_tool_path(java_executable: Path | None, explicit: Path | None) -> Path |
     return None
 
 
-def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: Iterable[str]) -> tuple[list[dict[str, Any]], str | None]:
+def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: Iterable[str], *, stack_depth: int | None = None) -> tuple[list[dict[str, Any]], str | None]:
     """Read the requested JFR event types from a recording via `jfr print --json`.
 
     Each returned dict is the event's `values` payload with its event
@@ -40,11 +40,17 @@ def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: I
     reason otherwise: `"jfr_tool_not_found"`, `"jfr_print_timed_out"`
     (a real risk for a large `DEEP_DIAGNOSTIC` recording, since verbose
     per-event JSON with full stack traces can dwarf the recording file
-    itself), `"jfr_print_failed:<returncode>"`, or
-    `"jfr_print_output_unparseable"`.
+    itself), `"jfr_print_failed:<returncode>"`,
+    `"jfr_print_output_too_large"` (out of memory: about 3 KB of JSON per
+    stack frame), or `"jfr_print_output_unparseable"`.
+
+    `stack_depth`: `jfr print` gives only the top 5 frames of a stack unless told otherwise, in JSON too (JDK 25, 2026-12-23).
     """
 
-    command = [str(jfr_tool), "print", "--events", ",".join(sorted(set(event_types))), "--json", str(recording_path)]
+    command = [str(jfr_tool), "print", "--events", ",".join(sorted(set(event_types))), "--json"]
+    if stack_depth is not None:
+        command += ["--stack-depth", str(stack_depth)]
+    command.append(str(recording_path))
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=180, check=True)
     except FileNotFoundError:
@@ -55,8 +61,12 @@ def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: I
         return [], f"jfr_print_failed:{exc.returncode}"
     except OSError:
         return [], "jfr_print_os_error"
+    except MemoryError:
+        return [], "jfr_print_output_too_large"
     try:
         data = json.loads(completed.stdout)
+    except MemoryError:
+        return [], "jfr_print_output_too_large"
     except json.JSONDecodeError:
         return [], "jfr_print_output_unparseable"
     events = data.get("recording", {}).get("events", [])
