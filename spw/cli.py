@@ -17,7 +17,7 @@ from .capture_levels import LEVELS
 from .comparability import MATERIAL_VARIABLES, compute_comparability
 from .core_integrity import classify_core_integrity, load_baseline_catalog
 from .crash_log import find_crash_logs, parse_crash_log
-from .gene_cost import EVIDENCE_KIND, STACK_DEPTH, measure
+from .gene_cost import EVIDENCE_KIND, JAVA_SAMPLE, NATIVE_SAMPLE, STACK_DEPTH, measure, ownership_problem
 from .gene_manifest import evidence_header, gene_classes
 from .gene_manifest import validate as validate_gene
 from .gpu_detector import detect_gpus
@@ -145,7 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
     gene_cost.add_argument("--output", type=Path, default=Path("spw-artifacts"))
     gene_cost.add_argument("--jfr", type=Path, default=None, help="explicit jfr executable")
     gene_cost.add_argument("--java", type=Path, default=None, help="explicit java executable, used to locate jfr alongside it")
-    gene_cost.add_argument("--mod-ownership", type=Path, default=None, help="mod-ownership.json of the same session, to refuse a gene class that several mods have")
+    gene_cost.add_argument("--mod", required=True, help="id of the mod that carried the gene in the session")
+    gene_cost.add_argument("--mod-ownership", type=Path, required=True, help="mod-ownership.json from `spw inventory` of the same session, to make sure the samples are this mod's")
     gene_cost.add_argument("--game-version", default=None, help="the game build of the session (default: not stated)")
 
     compare = subcommands.add_parser("compare", help="apply the comparability gate to two prior artifact directories")
@@ -382,31 +383,36 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
         return 2
     try:
         gene = json.loads(args.gene.read_text(encoding="utf-8"))
-        ownership = json.loads(args.mod_ownership.read_text(encoding="utf-8")) if args.mod_ownership else None
+        ownership = json.loads(args.mod_ownership.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         print(f"spw: could not read the gene manifest or the mod-ownership file: {exc}", file=sys.stderr)
         return 2
-    problems = validate_gene(gene)
-    if problems or not isinstance(ownership, dict | None):
-        print("spw: not a gene manifest this version reads: " + "; ".join(problems) if problems else "spw: the mod-ownership file is not a JSON object", file=sys.stderr)
+    problems = [f"gene manifest: {problem}" for problem in validate_gene(gene)]
+    wrong_ownership = ownership_problem(ownership)
+    if wrong_ownership:
+        problems.append(f"mod-ownership file: {wrong_ownership}")
+    if problems:
+        print("spw: " + "; ".join(problems), file=sys.stderr)
         return 2
 
-    events, failure = read_events_with_status(tool, recording, ["jdk.ExecutionSample"], stack_depth=STACK_DEPTH)
-    cost = measure(events, failure, gene_classes(gene), ownership)
-    inputs = [{"role": "recording", "path": recording.name, "sha256": _hash_file(recording)}]
-    if args.mod_ownership:
-        inputs.append({"role": "mod-ownership", "path": args.mod_ownership.name, "sha256": _hash_file(args.mod_ownership)})
-    header = evidence_header(EVIDENCE_KIND, gene, inputs=inputs, verdict=cost["verdict"], version=__version__, game_version=args.game_version)
+    events, failure = read_events_with_status(tool, recording, [JAVA_SAMPLE, NATIVE_SAMPLE], stack_depth=STACK_DEPTH)
+    cost = measure(events, failure, gene_classes(gene), args.mod, ownership)
+    recorded = _hash_file(recording)
+    inputs = [{"role": "recording", "path": recording.name, "sha256": recorded},
+              {"role": "mod-ownership", "path": args.mod_ownership.name, "sha256": _hash_file(args.mod_ownership)}]
+    verdict = cost.pop("verdict")
+    header = evidence_header(EVIDENCE_KIND, gene, inputs=inputs, verdict=verdict, version=__version__, game_version=args.game_version)
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
-    target = output / f"gene-cost-{gene['identity'][:16]}.json"
-    write_json(target, {**header, "cost": {key: value for key, value in cost.items() if key != "verdict"}})
+    target = output / f"gene-cost-{gene['identity'][:16]}-{recorded[:8]}.json"
+    write_json(target, {**header, "cost": {**cost, "needs_genes": gene["needs"].get("genes", [])}})
 
-    print(f"Gene cost: {cost['verdict']}" + "".join(f"; {reason}" for reason in cost["reasons"]))
-    if cost["samples_total"] is not None:
-        print(f"Samples: {cost['samples_inclusive']} of {cost['samples_total']} with a gene class in the stack, {cost['samples_self']} in the gene's own code")
+    print(f"Gene cost: {verdict}" + "".join(f"; {reason}" for reason in cost["reasons"]))
+    for thread, row in ((cost.get("java") or {}).get("threads") or {}).items():
+        if row["inclusive"]:
+            print(f"  {thread}: {row['inclusive']} of {row['samples']} samples with a gene class in the stack, {row['self']} in the gene's own code")
     print(f"Written: {target}")
-    return 0 if cost["verdict"] in ("PASS", "NOT_RUN") else 1
+    return 0 if verdict in ("PASS", "NOT_RUN") else 1
 
 
 def _run_compare(args: argparse.Namespace) -> int:

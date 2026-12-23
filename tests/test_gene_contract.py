@@ -58,6 +58,19 @@ class GeneContractTests(unittest.TestCase):
             gene_manifest.validate(bad)
             gene_manifest.evidence_problems(bad)
 
+    def test_malformed_members_and_needs_are_refused_as_bridgeforge_refuses_them(self) -> None:
+        valid = _load(CONTRACT / "fixtures" / "valid-hullmod.json")
+        member = valid["members"][0]
+        for path in (["x"], {"x": 1}, None):  # a list as a path once raised TypeError: unhashable
+            self.assertTrue(gene_manifest.validate({**valid, "members": [{**member, "path": path}]}))
+        for key, wrong, right in (("genes", (None, "x", ["x"], [3]), [["hull:fx"], []]),
+                                  ("donor", (None, "x", ["../x"], ["/x"], ["a/../b.csv [id]"], [3]), [["data/x.csv [a:b]"], ["jars/x.jar!a/B.class"]])):
+            for value in wrong:
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(gene_manifest.validate({**valid, "needs": {**valid["needs"], key: value}}))
+            for value in right:
+                self.assertEqual(gene_manifest.validate({**valid, "needs": {**valid["needs"], key: value}}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,9 @@ VERDICTS = ("PASS", "FAIL", "NOT_RUN", "UNKNOWN")
 EVIDENCE_KEYS = ("evidence", "schema_version", "kind", "gene", "produced_by", "created_at", "build", "inputs", "verdict")
 
 _HASH = re.compile(r"[0-9a-f]{64}")
+_IN_JAR = re.compile(r"^(?P<file>.+?\.jar)!.")
+_CSV_ROW = re.compile(r"^(?P<file>.+?\.csv) \[.*\]$", re.IGNORECASE)
+_JSON_ENTRY = re.compile(r"^(?P<file>.+?\.json)#/", re.IGNORECASE)
 
 
 def _is_hash(value: object) -> bool:
@@ -71,6 +74,19 @@ def _members_problems(gene: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _needs_problems(needs: object) -> list[str]:
+    """The two optional lists of `needs`. The fixtures do not cover them; the rules are BridgeForge's `gene.validate`."""
+    if not isinstance(needs, dict):
+        return []
+    problems = []
+    genes, donor = needs.get("genes", []), needs.get("donor", [])
+    if not isinstance(genes, list) or not all(isinstance(gene, str) and ":" in gene for gene in genes):
+        problems.append("needs.genes, when present, is a list of 'kind:id' anchors")
+    if not isinstance(donor, list) or not all(_is_text(path) and _path_ok(_member_file(path)) for path in donor):
+        problems.append("needs.donor, when present, is a list of member paths")
+    return problems
+
+
 def _derived_ok(derived: object) -> bool:
     return derived is None or (isinstance(derived, dict) and _is_hash(derived.get("identity")) and _is_text(derived.get("by"))
                                and "from_build" in derived and isinstance(derived["from_build"], str | None))
@@ -84,7 +100,7 @@ def _licence_problem(licence: object, members: object) -> str | None:
         return "licence.local_only_members is a list of member paths"
     if local and licence["decision"] != "LOCAL_ONLY":
         return "a gene with local-only members has the decision LOCAL_ONLY"
-    paths = {m.get("path") for m in members if isinstance(m, dict)} if isinstance(members, list) else None
+    paths = {m["path"] for m in members if isinstance(m, dict) and isinstance(m.get("path"), str)} if isinstance(members, list) else None
     return "licence.local_only_members names a path that is not a member" if paths is not None and not set(local) <= paths else None
 
 
@@ -106,6 +122,7 @@ def validate(gene: object) -> list[str]:
     for key, fields in (("needs", ("vanilla", "mods")), ("unknowns", ("missing", "suspects"))):
         if not isinstance(gene[key], dict) or not all(isinstance(gene[key].get(field), list) for field in fields):
             problems.append(f"{key} is an object with lists {', '.join(fields)}")
+    problems += _needs_problems(gene["needs"])
     problems += [f"{key} is an object" for key in ("build", "provenance") if not isinstance(gene[key], dict)]
     for key, fields in ELEMENT_FIELDS.items():
         rows = gene[key] if isinstance(gene[key], list) else []
@@ -115,6 +132,12 @@ def validate(gene: object) -> list[str]:
         problems.append("derived_from is null or {identity, by, from_build}")
     licence = _licence_problem(gene["licence"], gene["members"])
     return problems + ([licence] if licence else []) + _members_problems(gene)
+
+
+def _member_file(path: str) -> str:
+    """The file a member path names: `x.jar!a/B.class` -> `x.jar`, `t.csv [id]` -> `t.csv`, `s.json#/key` -> `s.json`."""
+    match = _IN_JAR.match(path) or _CSV_ROW.match(path) or _JSON_ENTRY.match(path)
+    return match["file"] if match else path
 
 
 def _path_ok(path: object) -> bool:
@@ -175,14 +198,14 @@ def evidence_header(kind: str, gene: dict[str, Any], *, inputs: list[dict[str, s
     return made
 
 
-def gene_classes(gene: dict[str, Any]) -> list[str]:
-    """The dotted names of the classes the gene carries: jar classes (`jars/x.jar!a/B.class`) and loose scripts, which the game
+def gene_classes(gene: dict[str, Any]) -> dict[str, bool]:
+    """{dotted name: is it in a jar} of the classes the gene carries: jar classes (`jars/x.jar!a/B.class`) and loose scripts, which the game
     compiles to the class their path names (`data/hullmods/x.java`)."""
-    names = set()
+    names: dict[str, bool] = {}
     for member in gene["members"]:
         path = member["path"]
         if member["what"] == "jar-class" and "!" in path and path.endswith(".class"):
-            names.add(path.rsplit("!", 1)[1][: -len(".class")].replace("/", "."))
+            names[path.rsplit("!", 1)[1][: -len(".class")].replace("/", ".")] = True
         elif member["what"] == "file" and path.startswith("data/") and path.endswith(".java"):
-            names.add(path[: -len(".java")].replace("/", "."))
-    return sorted(names)
+            names.setdefault(path[: -len(".java")].replace("/", "."), False)
+    return names

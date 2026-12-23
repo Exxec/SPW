@@ -40,8 +40,9 @@ def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: I
     reason otherwise: `"jfr_tool_not_found"`, `"jfr_print_timed_out"`
     (a real risk for a large `DEEP_DIAGNOSTIC` recording, since verbose
     per-event JSON with full stack traces can dwarf the recording file
-    itself), `"jfr_print_failed:<returncode>"`, or
-    `"jfr_print_output_unparseable"`.
+    itself), `"jfr_print_failed:<returncode>"`,
+    `"jfr_print_output_too_large"` (out of memory: about 3 KB of JSON per
+    stack frame), or `"jfr_print_output_unparseable"`.
 
     `stack_depth`: `jfr print` gives only the top 5 frames of a stack unless told otherwise, in JSON too (JDK 25, 2026-12-23).
     """
@@ -60,8 +61,12 @@ def read_events_with_status(jfr_tool: Path, recording_path: Path, event_types: I
         return [], f"jfr_print_failed:{exc.returncode}"
     except OSError:
         return [], "jfr_print_os_error"
+    except MemoryError:
+        return [], "jfr_print_output_too_large"
     try:
         data = json.loads(completed.stdout)
+    except MemoryError:
+        return [], "jfr_print_output_too_large"
     except json.JSONDecodeError:
         return [], "jfr_print_output_unparseable"
     events = data.get("recording", {}).get("events", [])

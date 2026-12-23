@@ -31,7 +31,7 @@ py -3 -m spw capture --attach-pid <pid> --level STANDARD --duration 60 --java "C
 py -3 -m spw analyze .\artifacts\profile.jfr --mod-ownership .\artifacts\mod-ownership.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
 
 # Count one BridgeForge gene's samples apart from its host mod's (self and inclusive, per thread).
-py -3 -m spw gene-cost .\artifacts\profile.jfr --gene .\gene.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
+py -3 -m spw gene-cost .\artifacts\profile.jfr --gene .\gene.json --mod host_mod_id --mod-ownership .\artifacts\mod-ownership.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
 
 # Apply the comparability gate to two prior artifact directories.
 py -3 -m spw compare .\before-artifacts .\after-artifacts --output .\comparison
