@@ -234,9 +234,10 @@ class RealRecordingTests(unittest.TestCase):
             root = Path(folder)
             (root / "FxSpawner.java").write_text(DEEP.replace("+ 2000", "+ 120000"), encoding="utf-8")
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
+            said = root / "java.txt"
             game = subprocess.Popen([str(tools / f"java{suffix}"), "-XX:StartFlightRecording=settings=profile", "-XX:FlightRecorderOptions=repository="
                                      + str(root / "repo"), "-cp", str(root), "data.scripts.Host"],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdout=said.open("w"), stderr=subprocess.STDOUT)
             chunks: list[Path] = []
             deadline = time.monotonic() + 60  # a slow runner had no recording yet after 5 s
             while not chunks and game.poll() is None and time.monotonic() < deadline:
@@ -245,7 +246,7 @@ class RealRecordingTests(unittest.TestCase):
             time.sleep(5)  # samples, and a flush of them (one a second)
             game.kill()
             game.wait()
-            self.assertTrue(chunks, f"no recording; java ended with {game.returncode}")
+            self.assertTrue(chunks, f"no recording; java ended with {game.returncode}: {said.read_text(errors='replace')[:1000]}")
             chunk = chunks[0]
             reading = read_samples(tools / f"java{suffix}", chunk)
             data = chunk.read_bytes()
