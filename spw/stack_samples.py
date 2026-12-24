@@ -22,7 +22,8 @@ class Sample(NamedTuple):
 class Reading(NamedTuple):
     samples: list[Sample]
     failure: str | None  # why there are no samples, or None
-    closed: bool = True  # False: the game was killed, so the last second may be missing
+    closed: bool = True  # False: the game was killed, so what came after the last flush (a second by default) is missing
+    lost: int = 0  # how often the recorder says it dropped data
 
 
 def parse(lines: Iterable[str]) -> Reading:
@@ -31,7 +32,7 @@ def parse(lines: Iterable[str]) -> Reading:
     stacks: dict[str, tuple[bool, tuple[str, ...]]] = {"0": (False, ())}
     threads: dict[str, ThreadIdentity | None] = {"0": None}
     samples: list[Sample] = []
-    ended, closed = None, True
+    ended, closed, lost = None, True, 0
     try:
         for line in lines:
             kind, *cells = line.rstrip("\r\n").split("\t")
@@ -45,10 +46,12 @@ def parse(lines: Iterable[str]) -> Reading:
                 cut, names = stacks[cells[2]]
                 samples.append(Sample(cells[0], threads[cells[1]], names, cut))
             elif kind == "END":
-                ended, closed = int(cells[0]), cells[1] == "closed"
+                ended, closed, lost = int(cells[0]), cells[1] == "closed", int(cells[2])
+            elif kind:
+                raise ValueError(f"unknown line kind {kind!r}")
     except (IndexError, KeyError, ValueError):
         return Reading([], "stack_reader_output_unparseable")
-    return Reading(samples, None, closed) if ended == len(samples) else Reading([], "stack_reader_output_incomplete")
+    return Reading(samples, None, closed, lost) if ended == len(samples) else Reading([], "stack_reader_output_incomplete")
 
 
 def read_samples(java: Path, recording: Path) -> Reading:
@@ -58,7 +61,7 @@ def read_samples(java: Path, recording: Path) -> Reading:
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, check=False)
         if done.returncode != 0:
             return Reading([], f"stack_reader_failed:{done.returncode}")
-        return parse(done.stdout.splitlines())
+        return parse(done.stdout.split("\n"))
     except subprocess.TimeoutExpired:
         return Reading([], "stack_reader_timed_out")
     except MemoryError:

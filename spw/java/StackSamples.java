@@ -2,6 +2,7 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -17,11 +18,14 @@ import jdk.jfr.consumer.RecordingFile;
  * The stack samples of a recording, compactly (spw/stack_samples.py runs this file with the tooling JDK's java and reads its output).
  * `jfr print --json` takes about 3 KB per frame, gigabytes for a few minutes of play. Lines, tab-separated:
  * C id class; S id cut(0/1) class-ids (comma-separated, top frame first); T id java-thread-id name; E event thread-id stack-id;
- * and a last line END count closed|open, so a reader can tell a whole output from a cut one. Id 0 is "none".
+ * and a last line END count closed|open lost, so a reader can tell a whole output from a cut one (`lost`: jdk.DataLoss events). Id 0
+ * is "none".
  *
  * "open": the JVM was killed before it closed the recording. Its last chunk is then marked as still being written, and the JDK's
- * reader, once it has given every event the chunk holds, waits for more and gives up with STILL_WRITTEN (JDK 25: findNext asks
- * isLastChunk only when the chunk has no event left). What is missing is at most the last second, which was never written.
+ * reader, once the chunk has no event left, waits for more and gives up with STILL_WRITTEN (JDK 25: RecordingFile.findNext asks
+ * isLastChunk). Missing are what came after the last flush (every second by default) and one event, which readEvent had read ahead.
+ * The same message also comes from a chunk that was being updated when the JVM died, or an open one in the middle of the file, and
+ * then whole chunks are lost: so the chunk headers must show that only the last chunk is open (review of BridgeForge 94.G6).
  */
 public final class StackSamples {
     private static final String STILL_WRITTEN = "Recording file is stuck in locked stream state.";
@@ -43,11 +47,15 @@ public final class StackSamples {
 
     private void run(Path recording) throws Exception {
         long count = 0;
+        long lost = 0;
         boolean closed = true;
         try (RecordingFile file = new RecordingFile(recording)) {
             while (file.hasMoreEvents()) {
                 RecordedEvent event = file.readEvent();
                 String type = event.getEventType().getName();
+                if (type.equals("jdk.DataLoss")) {
+                    lost++;
+                }
                 if (!type.equals("jdk.ExecutionSample") && !type.equals("jdk.NativeMethodSample")) {
                     continue;
                 }
@@ -57,15 +65,45 @@ public final class StackSamples {
                 count++;
             }
         } catch (IOException e) {
-            if (count == 0 || !STILL_WRITTEN.equals(e.getMessage())) {
+            if (count == 0 || !STILL_WRITTEN.equals(e.getMessage()) || !onlyTheLastChunkIsOpen(recording)) {
                 throw e;
             }
             closed = false;
         }
-        out.print("END\t" + count + "\t" + (closed ? "closed" : "open") + "\n");
+        out.print("END\t" + count + "\t" + (closed ? "closed" : "open") + "\t" + lost + "\n");
         if (out.checkError()) {
             throw new IllegalStateException("could not write the samples");
         }
+    }
+
+    /** Chunk header: magic FLR\0, its size at byte 8, at byte 64 its state: 0 finished, 255 being updated, else still written. */
+    private static boolean onlyTheLastChunkIsOpen(Path recording) throws IOException {
+        try (RandomAccessFile file = new RandomAccessFile(recording.toFile(), "r")) {
+            long at = 0;
+            int state = 0;
+            while (at + 68 <= file.length()) {
+                file.seek(at);
+                if (file.readInt() != 0x464C5200) {
+                    break;  // what follows the last flush of the open chunk
+                }
+                if (state != 0) {
+                    return false;  // an open chunk with another after it
+                }
+                file.seek(at + 8);
+                long size = file.readLong();
+                file.seek(at + 64);
+                state = file.readUnsignedByte();
+                if (size <= 0) {
+                    break;
+                }
+                at += size;
+            }
+            return state != 0 && state != 255;
+        }
+    }
+
+    private static String plain(String name) {
+        return name.replaceAll("[\\p{Cntrl}\\u0085\\u2028\\u2029]", " ");
     }
 
     private int thread(RecordedThread thread) {
@@ -73,7 +111,7 @@ public final class StackSamples {
         if (name == null) {
             return 0;
         }
-        return id(threads, "T", thread.getJavaThreadId() + "\t" + name.replaceAll("\\p{Cntrl}", " "));
+        return id(threads, "T", thread.getJavaThreadId() + "\t" + plain(name));
     }
 
     private int stack(RecordedStackTrace trace) {
@@ -84,7 +122,7 @@ public final class StackSamples {
         List<RecordedFrame> frames = trace.getFrames();
         for (int i = 0; i < frames.size(); i++) {
             String name = frames.get(i).getMethod().getType().getName();
-            ids.append(i == 0 ? "" : ",").append(id(classes, "C", name));
+            ids.append(i == 0 ? "" : ",").append(id(classes, "C", plain(name)));
         }
         return id(stacks, "S", ids.toString());
     }

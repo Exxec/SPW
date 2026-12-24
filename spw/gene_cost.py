@@ -13,8 +13,6 @@ Like every SPW figure these are samples, never a CPU percentage. The verdict say
 is acceptable. PASS needs all of: a readable recording, at least `MIN_SAMPLES` on the thread the gene runs on, the gene seen in
 it, few stacks cut short, and the gene's classes coming from the one enabled mod that carries it. Else UNKNOWN, with the reasons.
 No sample of the gene is UNKNOWN too: the recording cannot tell a cheap gene from one that never ran or was not in the session.
-Unless BridgeForge saw it work in that same session (`in_play_problem`): then no sample means too cheap to see, and the cost is
-the bound `share_not_seen_below`, under which 95 sessions in 100 would show none.
 A gene without classes has no samples of its own and reads NOT_RUN.
 """
 from __future__ import annotations
@@ -23,7 +21,6 @@ from collections import Counter
 from typing import Any
 
 from .attribution import _first_application_class
-from .gene_manifest import evidence_problems
 from .jfr_events import resolve_thread_labels
 from .stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Sample
 
@@ -44,22 +41,6 @@ LIMITATIONS = (
 
 def _is_gene_class(name: str, classes: frozenset[str]) -> bool:
     return name in classes or any(name.startswith(f"{owner}$") for owner in classes)  # nested and anonymous classes
-
-
-def in_play_problem(evidence: object, gene: dict[str, Any], session: str) -> str | None:
-    """Why this is not BridgeForge's evidence (`gene boot evaluate`) that the gene worked in the session `session`, or None. The
-    session is tied by its test id, which the recording's file name must be."""
-    problems = evidence_problems(evidence)
-    if problems or not isinstance(evidence, dict):
-        return "; ".join(problems)
-    if evidence["gene"]["identity"] != gene["identity"]:
-        return "it is about another gene"
-    if evidence.get("test_id") != session:
-        return f"it is about the run {evidence.get('test_id')}, not {session}, the recording's name"
-    expression = evidence.get("expression")
-    if evidence["verdict"] != "PASS" or not isinstance(expression, dict) or expression.get("verdict") != "OBSERVED":
-        return "the gene was not seen working in that run"
-    return None
 
 
 def ownership_problem(ownership: object) -> str | None:
@@ -132,24 +113,28 @@ def _share(count: int, total: int) -> float | None:
     return round(count / total, 6) if total else None
 
 
-def _sample_reasons(java: dict[str, Any], native: dict[str, Any], seen_working: bool) -> list[str]:
+def _sample_reasons(java: dict[str, Any], native: dict[str, Any], lost: int) -> list[str]:
     reasons = []
-    if not java["inclusive"] and (native["inclusive"] or not seen_working):
+    if not java["inclusive"]:
         elsewhere = f", though {native['inclusive']} native samples do" if native["inclusive"] else ""
         reasons.append(f"none of {java['samples']} execution samples shows the gene{elsewhere}: it may be cheap, idle or not in the session")
-    busiest = next(iter(java["threads"].values()), {"samples": 0})  # without a gene sample, the session's busiest thread
+    busiest = next(iter(java["threads"].values()), {"samples": 0})
     if busiest["samples"] < MIN_SAMPLES:
         reasons.append(f"{busiest['samples']} execution samples on its thread, under {MIN_SAMPLES}")
-    if java["cut_short"] > MAX_CUT_SHARE * java["samples"]:
-        reasons.append(f"{java['cut_short']} of {java['samples']} stacks were cut short and may be the gene's; record with a larger stackdepth")
+    hidden = java["cut_short"] + java["without_stack"]
+    if hidden > MAX_CUT_SHARE * (java["samples"] + java["without_stack"]):
+        reasons.append(f"{java['cut_short']} of {java['samples']} stacks were cut short and {java['without_stack']} samples have none: they may "
+                       "be the gene's; record with a larger stackdepth")
+    if lost:
+        reasons.append(f"the recorder dropped data {lost} time(s)")
     return reasons
 
 
 def measure(samples: list[Sample], read_failure: str | None, classes: dict[str, bool], mod_id: str,
-            ownership: dict[str, Any], *, seen_working: bool = False) -> dict[str, Any]:
+            ownership: dict[str, Any], *, lost: int = 0) -> dict[str, Any]:
     """The cost of the gene that `mod_id` carries as `classes` ({dotted name: is it in a jar}), from the recording's samples.
-    `seen_working`: BridgeForge saw the gene work in this session."""
-    result: dict[str, Any] = {"mod_id": mod_id, "classes": sorted(classes), "metric": "execution_samples", "seen_working": seen_working, "limitations": list(LIMITATIONS)}
+    `lost`: how often the recorder says it dropped data."""
+    result: dict[str, Any] = {"mod_id": mod_id, "classes": sorted(classes), "metric": "execution_samples", "limitations": list(LIMITATIONS)}
     if not classes:
         return {**result, "verdict": "NOT_RUN", "reasons": ["the gene carries no class, so it has no execution samples of its own"]}
     owners, reasons = _owner_reasons(classes, mod_id, ownership)
@@ -160,6 +145,5 @@ def measure(samples: list[Sample], read_failure: str | None, classes: dict[str, 
     wanted = frozenset(classes)
     java = _count([sample for sample in samples if sample.kind == JAVA_SAMPLE], wanted)
     native = _count([sample for sample in samples if sample.kind == NATIVE_SAMPLE], wanted)
-    reasons += _sample_reasons(java, native, seen_working)
-    bound = _share(3 + java["cut_short"], java["samples"]) if not java["inclusive"] else None
-    return {**result, "share_not_seen_below": bound, "verdict": "UNKNOWN" if reasons else "PASS", "reasons": reasons, "java": java, "native": native}
+    reasons += _sample_reasons(java, native, lost)
+    return {**result, "verdict": "UNKNOWN" if reasons else "PASS", "reasons": reasons, "java": java, "native": native}

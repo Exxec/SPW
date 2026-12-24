@@ -17,7 +17,7 @@ from .capture_levels import LEVELS
 from .comparability import MATERIAL_VARIABLES, compute_comparability
 from .core_integrity import classify_core_integrity, load_baseline_catalog
 from .crash_log import find_crash_logs, parse_crash_log
-from .gene_cost import EVIDENCE_KIND, in_play_problem, measure, ownership_problem
+from .gene_cost import EVIDENCE_KIND, measure, ownership_problem
 from .gene_manifest import evidence_header, gene_classes
 from .gene_manifest import validate as validate_gene
 from .gpu_detector import detect_gpus
@@ -145,7 +145,6 @@ def build_parser() -> argparse.ArgumentParser:
     gene_cost.add_argument("--gene", type=Path, required=True, help="the gene's manifest (BridgeForge's gene.json, schema 4)")
     gene_cost.add_argument("--output", type=Path, default=Path("spw-artifacts"))
     gene_cost.add_argument("--java", type=Path, required=True, help="java executable of a JDK 17 or newer, at least as new as the game's Java, which reads the recording")
-    gene_cost.add_argument("--in-play", type=Path, default=None, help="BridgeForge's `gene boot evaluate` evidence that the gene worked in this session; the recording must be named <test id>.jfr")
     gene_cost.add_argument("--mod", required=True, help="id of the mod that carried the gene in the session")
     gene_cost.add_argument("--mod-ownership", type=Path, required=True, help="mod-ownership.json from `spw inventory` of the same session, to make sure the samples are this mod's")
     gene_cost.add_argument("--game-version", default=None, help="the game build of the session (default: not stated)")
@@ -384,28 +383,22 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
     try:
         gene = json.loads(args.gene.read_text(encoding="utf-8"))
         ownership = json.loads(args.mod_ownership.read_text(encoding="utf-8"))
-        in_play = json.loads(args.in_play.read_text(encoding="utf-8")) if args.in_play else None
     except (OSError, ValueError) as exc:
-        print(f"spw: could not read the gene manifest, the mod-ownership file or the in-play evidence: {exc}", file=sys.stderr)
+        print(f"spw: could not read the gene manifest or the mod-ownership file: {exc}", file=sys.stderr)
         return 2
     problems = [f"gene manifest: {problem}" for problem in validate_gene(gene)]
     wrong_ownership = ownership_problem(ownership)
     if wrong_ownership:
         problems.append(f"mod-ownership file: {wrong_ownership}")
-    not_seen = in_play_problem(in_play, gene, recording.stem) if args.in_play and not problems else None
-    if not_seen:
-        problems.append(f"in-play evidence: {not_seen}")
     if problems:
         print("spw: " + "; ".join(problems), file=sys.stderr)
         return 2
 
     reading = read_samples(args.java, recording)
-    cost = measure(reading.samples, reading.failure, gene_classes(gene), args.mod, ownership, seen_working=in_play is not None)
+    cost = measure(reading.samples, reading.failure, gene_classes(gene), args.mod, ownership, lost=reading.lost)
     recorded = _hash_file(recording)
     inputs = [{"role": "recording", "path": recording.name, "sha256": recorded},
               {"role": "mod-ownership", "path": args.mod_ownership.name, "sha256": _hash_file(args.mod_ownership)}]
-    if args.in_play:
-        inputs.append({"role": "in-play", "path": args.in_play.name, "sha256": _hash_file(args.in_play)})
     verdict = cost.pop("verdict")
     header = evidence_header(EVIDENCE_KIND, gene, inputs=inputs, verdict=verdict, version=__version__, game_version=args.game_version)
     output = args.output.expanduser().resolve()
@@ -417,8 +410,6 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
     for thread, row in ((cost.get("java") or {}).get("threads") or {}).items():
         if row["inclusive"]:
             print(f"  {thread}: {row['inclusive']} of {row['samples']} samples with a gene class in the stack, {row['self']} in the gene's own code")
-    if cost.get("share_not_seen_below") is not None:
-        print(f"  no sample of it in {cost['java']['samples']}: its share is below {cost['share_not_seen_below']:.4%}, if it ran")
     print(f"Written: {target}")
     return 0 if verdict in ("PASS", "NOT_RUN") else 1
 

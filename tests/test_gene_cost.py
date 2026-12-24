@@ -12,7 +12,7 @@ from unittest.mock import patch
 import spw
 from spw import cli
 from spw.gene_cost import MIN_SAMPLES, measure, ownership_problem
-from spw.gene_manifest import evidence_header, evidence_problems, gene_classes, identity
+from spw.gene_manifest import evidence_problems, gene_classes, identity
 from spw.stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Reading, Sample, parse, read_samples
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,15 +66,6 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(cost["verdict"], "UNKNOWN")
         self.assertIn("cheap, idle or not in the session", cost["reasons"][0])
 
-    def test_no_gene_sample_is_a_bound_when_the_gene_was_seen_working(self) -> None:
-        cost = measure(session(), None, CLASSES, "host", ownership("host"), seen_working=True)
-        self.assertEqual((cost["verdict"], cost["share_not_seen_below"]), ("PASS", 0.003))
-        cut = measure(session(*[sample("com.fs.Engine", cut=True)] * 5), None, CLASSES, "host", ownership("host"), seen_working=True)
-        self.assertEqual(cut["share_not_seen_below"], round(8 / (MIN_SAMPLES + 5), 6))  # a cut stack may be the gene's
-        native = measure(session(sample(GENE, native=True)), None, CLASSES, "host", ownership("host"), seen_working=True)
-        self.assertEqual(native["verdict"], "UNKNOWN")
-        self.assertIsNone(cost_of(session(sample(GENE)))["share_not_seen_below"])
-
     def test_stacks_cut_short_give_a_range_and_many_give_unknown(self) -> None:
         few = cost_of(session(sample(GENE), sample("com.fs.Engine", cut=True), sample(GENE, cut=True)))
         row = few["java"]["threads"]["main"]
@@ -101,8 +92,13 @@ class MeasureTests(unittest.TestCase):
     def test_a_gene_without_classes_is_not_run(self) -> None:
         self.assertEqual(cost_of(session(), classes={})["verdict"], "NOT_RUN")
 
-    def test_samples_without_a_stack_are_counted(self) -> None:
+    def test_samples_without_a_stack_are_counted_and_many_give_unknown(self) -> None:
         self.assertEqual(cost_of(session(sample(GENE), sample()))["java"]["without_stack"], 1)
+        self.assertIn("50 samples have none", cost_of(session(sample(GENE), *[sample()] * 50))["reasons"][0])
+
+    def test_dropped_data_is_unknown(self) -> None:
+        cost = measure(session(sample(GENE)), None, CLASSES, "host", ownership("host"), lost=1)
+        self.assertEqual((cost["verdict"], cost["reasons"]), ("UNKNOWN", ["the recorder dropped data 1 time(s)"]))
 
 
 class OwnerTests(unittest.TestCase):
@@ -154,16 +150,14 @@ class ManifestTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
-    def _run(self, root: Path, gene: object, events: list[Sample], owned: object = None, in_play: object = None) -> tuple[int, list[Path]]:
+    def _run(self, root: Path, gene: object, events: list[Sample], owned: object = None) -> tuple[int, list[Path]]:
         (root / "gene.json").write_text(json.dumps(gene), encoding="utf-8")
         (root / "x.jfr").write_bytes(b"jfr")
         (root / "mod-ownership.json").write_text(json.dumps(ownership("host") if owned is None else owned), encoding="utf-8")
-        (root / "in-play.json").write_text(json.dumps(in_play), encoding="utf-8")
-        extra = ["--in-play", str(root / "in-play.json")] if in_play is not None else []
         with patch("spw.cli.read_samples", return_value=Reading(events, None)):
             code = cli.main(["gene-cost", str(root / "x.jfr"), "--gene", str(root / "gene.json"), "--java", str(root / "x.jfr"),
                              "--mod", "host",
-                             "--mod-ownership", str(root / "mod-ownership.json"), "--output", str(root / "out"), "--game-version", "0.98.5a-RC10", *extra])
+                             "--mod-ownership", str(root / "mod-ownership.json"), "--output", str(root / "out"), "--game-version", "0.98.5a-RC10"])
         return code, sorted((root / "out").glob("*.json")) if (root / "out").is_dir() else []
 
     def test_it_writes_evidence_bridgeforge_reads(self) -> None:
@@ -182,34 +176,21 @@ class CommandTests(unittest.TestCase):
             code, written = self._run(Path(folder), manifest([CLASS_MEMBER]), [], {"findings": []})
         self.assertEqual((code, written), (2, []))
 
-    def test_in_play_evidence_must_be_about_this_gene_and_this_session(self) -> None:
-        gene = manifest([CLASS_MEMBER])
-        seen = {**evidence_header("gene-boot", gene, inputs=[], verdict="PASS", version="1", game_version=None),
-                "test_id": "x", "expression": {"verdict": "OBSERVED"}}
-        with tempfile.TemporaryDirectory() as folder:
-            code, written = self._run(Path(folder), gene, session(), in_play=seen)
-            evidence = json.loads(written[0].read_text(encoding="utf-8"))
-        self.assertEqual((code, evidence["verdict"], evidence["cost"]["seen_working"]), (0, "PASS", True))
-        self.assertEqual(evidence["inputs"][-1]["role"], "in-play")
-        for wrong in ({**seen, "test_id": "y"}, {**seen, "expression": {"verdict": "NOT_OBSERVED"}}, {**seen, "expression": None},
-                      {**seen, "verdict": "FAIL"}, {**seen, "gene": {**seen["gene"], "identity": "0" * 64}}, {}, []):
-            with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as folder:
-                self.assertEqual(self._run(Path(folder), gene, session(), in_play=wrong), (2, []))
-
 
 class ReaderTests(unittest.TestCase):
     OUTPUT = ["C\t1\tcom/fs/Engine", f"C\t2\t{GENE}", "S\t1\t0\t1,2", "S\t2\t1\t1", "T\t1\t7\tmain", "E\tjdk.ExecutionSample\t1\t1",
-              "E\tjdk.NativeMethodSample\t0\t2", "E\tjdk.ExecutionSample\t1\t0", "END\t3\tclosed"]
+              "E\tjdk.NativeMethodSample\t0\t2", "E\tjdk.ExecutionSample\t1\t0", "END\t3\tclosed\t0"]
 
     def test_samples_are_read_back(self) -> None:
         self.assertEqual(parse(self.OUTPUT), ([Sample(JAVA_SAMPLE, ("main", 7), ("com.fs.Engine", GENE), False),
-                                               Sample(NATIVE_SAMPLE, None, ("com.fs.Engine",), True), Sample(JAVA_SAMPLE, ("main", 7), (), False)], None, True))
+                                               Sample(NATIVE_SAMPLE, None, ("com.fs.Engine",), True), Sample(JAVA_SAMPLE, ("main", 7), (), False)], None, True, 0))
 
     def test_cut_or_damaged_output_gives_no_samples(self) -> None:
-        self.assertEqual(parse(self.OUTPUT[:-1]), ([], "stack_reader_output_incomplete", True))
-        self.assertFalse(parse([*self.OUTPUT[:-1], "END\t3\topen"]).closed)
-        self.assertEqual(parse([*self.OUTPUT[:-2], "END\t3\tclosed"]), ([], "stack_reader_output_incomplete", True))
-        self.assertEqual(parse(["E\tjdk.ExecutionSample\t9\t9", "END\t1\tclosed"]), ([], "stack_reader_output_unparseable", True))
+        self.assertEqual(parse(self.OUTPUT[:-1]), ([], "stack_reader_output_incomplete", True, 0))
+        self.assertEqual(parse(["X\t1", *self.OUTPUT]), ([], "stack_reader_output_unparseable", True, 0))
+        self.assertEqual(parse([*self.OUTPUT[:-1], "END\t3\topen\t2"])[2:], (False, 2))
+        self.assertEqual(parse([*self.OUTPUT[:-2], "END\t3\tclosed\t0"]), ([], "stack_reader_output_incomplete", True, 0))
+        self.assertEqual(parse(["E\tjdk.ExecutionSample\t9\t9", "END\t1\tclosed\t0"]), ([], "stack_reader_output_unparseable", True, 0))
 
 
 JDK = Path(os.environ["JAVA_HOME"]) / "bin" if os.environ.get("JAVA_HOME") else None
@@ -238,9 +219,9 @@ class RealRecordingTests(unittest.TestCase):
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
             subprocess.run([str(tools / f"java{suffix}"), f"-XX:StartFlightRecording=filename={root / 'd.jfr'},settings=profile", "-cp", str(root),
                             "data.scripts.Host"], check=True, capture_output=True)
-            events, failure, closed = read_samples(tools / f"java{suffix}", root / "d.jfr")
+            events, failure, closed, _lost = read_samples(tools / f"java{suffix}", root / "d.jfr")
             (root / "bad.jfr").write_bytes(b"not a recording")
-            self.assertEqual(read_samples(tools / f"java{suffix}", root / "bad.jfr"), ([], "stack_reader_failed:1", True))
+            self.assertEqual(read_samples(tools / f"java{suffix}", root / "bad.jfr"), ([], "stack_reader_failed:1", True, 0))
         self.assertTrue(closed)
         cost = cost_of(events, failure=failure)["java"]
         self.assertGreater(cost["samples"], 0)
@@ -259,9 +240,24 @@ class RealRecordingTests(unittest.TestCase):
             time.sleep(5)
             game.kill()
             game.wait()
-            reading = read_samples(tools / f"java{suffix}", next((root / "repo").glob("*/*.jfr")))
+            chunk = next((root / "repo").glob("*/*.jfr"))
+            reading = read_samples(tools / f"java{suffix}", chunk)
+            data = chunk.read_bytes()
+            size = int.from_bytes(data[8:16], "big")
+            finished = data[:64] + b"\0" + data[65:size]
+            broken = {"an open chunk in the middle": data[:size] + data, "a chunk being updated": finished + data[:64] + b"\xff" + data[65:]}
+            good = finished + data
+            (root / "good.jfr").write_bytes(good)
+            both = read_samples(tools / f"java{suffix}", root / "good.jfr")
+            failures = {}
+            for name, content in broken.items():
+                (root / "broken.jfr").write_bytes(content)
+                failures[name] = read_samples(tools / f"java{suffix}", root / "broken.jfr").failure
         self.assertEqual((reading.failure, reading.closed), (None, False))
         self.assertGreater(len(reading.samples), 0)
+        self.assertEqual((both.failure, both.closed), (None, False))
+        self.assertAlmostEqual(len(both.samples), 2 * len(reading.samples), delta=2)
+        self.assertEqual(failures, dict.fromkeys(broken, "stack_reader_failed:1"))  # whole chunks would be missing
 
 
 if __name__ == "__main__":
