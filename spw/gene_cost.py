@@ -21,13 +21,12 @@ from collections import Counter
 from typing import Any
 
 from .attribution import _first_application_class
-from .jfr_events import event_thread_identity, resolve_thread_labels, stack_class_names
+from .jfr_events import resolve_thread_labels
+from .stack_samples import JAVA_SAMPLE, NATIVE_SAMPLE, Sample
 
 EVIDENCE_KIND = "gene-cost"
-JAVA_SAMPLE, NATIVE_SAMPLE = "jdk.ExecutionSample", "jdk.NativeMethodSample"
 MIN_SAMPLES = 1000  # on the gene's busiest thread; below this a share under 0.3% cannot be seen at all
 MAX_CUT_SHARE = 0.01  # of all samples: stacks the recording cut short (64 frames by default), whose callers may be the gene
-STACK_DEPTH = 1024  # `jfr print` gives 5 frames unless asked: a gene class called through more was missed (JDK 25, 2026-12-23)
 
 LIMITATIONS = (
     "Samples, not time: a share is of the execution samples taken. The whole recording counts, start-up included.",
@@ -42,11 +41,6 @@ LIMITATIONS = (
 
 def _is_gene_class(name: str, classes: frozenset[str]) -> bool:
     return name in classes or any(name.startswith(f"{owner}$") for owner in classes)  # nested and anonymous classes
-
-
-def _is_cut(event: dict[str, Any]) -> bool:
-    stack = event.get("stackTrace")
-    return isinstance(stack, dict) and bool(stack.get("truncated"))
 
 
 def ownership_problem(ownership: object) -> str | None:
@@ -87,26 +81,25 @@ def _owner_reasons(classes: dict[str, bool], mod_id: str, ownership: dict[str, A
     return owners, reasons
 
 
-def _count(events: list[dict[str, Any]], wanted: frozenset[str]) -> dict[str, Any]:
-    identities = [event_thread_identity(event) for event in events]
-    labels = resolve_thread_labels(identity for identity in identities if identity is not None)
+def _count(samples: list[Sample], wanted: frozenset[str]) -> dict[str, Any]:
+    labels = resolve_thread_labels(sample.thread for sample in samples if sample.thread is not None)
     threads: dict[str, Counter[str]] = {}
     by_class: Counter[str] = Counter()
     without_stack = 0
-    for event, identity in zip(events, identities):
-        names = stack_class_names(event)
+    for sample in samples:
+        names = sample.classes
         if not names:
             without_stack += 1
             continue
-        thread = threads.setdefault(labels[identity] if identity is not None else "UNKNOWN", Counter())
+        thread = threads.setdefault(labels[sample.thread] if sample.thread is not None else "UNKNOWN", Counter())
         thread["samples"] += 1
-        if _is_gene_class(_first_application_class(names) or "", wanted):
+        if _is_gene_class(_first_application_class(list(names)) or "", wanted):
             thread["self"] += 1
         found = next((name for name in names if _is_gene_class(name, wanted)), None)
         if found is not None:
             thread["inclusive"] += 1
             by_class[found] += 1
-        elif _is_cut(event):
+        elif sample.cut:
             thread["cut"] += 1  # the callers of the frames it has are not in the recording
     ordered = sorted(threads.items(), key=lambda item: (-item[1]["inclusive"], -item[1]["samples"], item[0]))
     rows = {name: {"samples": c["samples"], "self": c["self"], "inclusive": c["inclusive"], "cut_short": c["cut"],
@@ -120,7 +113,7 @@ def _share(count: int, total: int) -> float | None:
     return round(count / total, 6) if total else None
 
 
-def _sample_reasons(java: dict[str, Any], native: dict[str, Any]) -> list[str]:
+def _sample_reasons(java: dict[str, Any], native: dict[str, Any], lost: int) -> list[str]:
     reasons = []
     if not java["inclusive"]:
         elsewhere = f", though {native['inclusive']} native samples do" if native["inclusive"] else ""
@@ -128,15 +121,19 @@ def _sample_reasons(java: dict[str, Any], native: dict[str, Any]) -> list[str]:
     busiest = next(iter(java["threads"].values()), {"samples": 0})
     if busiest["samples"] < MIN_SAMPLES:
         reasons.append(f"{busiest['samples']} execution samples on its thread, under {MIN_SAMPLES}")
-    if java["cut_short"] > MAX_CUT_SHARE * java["samples"]:
-        reasons.append(f"{java['cut_short']} of {java['samples']} stacks were cut short and may be the gene's; record with a larger stackdepth")
+    hidden = java["cut_short"] + java["without_stack"]
+    if hidden > MAX_CUT_SHARE * (java["samples"] + java["without_stack"]):
+        reasons.append(f"{java['cut_short']} of {java['samples']} stacks were cut short and {java['without_stack']} samples have none: they may "
+                       "be the gene's; record with a larger stackdepth")
+    if lost:
+        reasons.append(f"the recorder dropped data {lost} time(s)")
     return reasons
 
 
-def measure(events: list[dict[str, Any]], read_failure: str | None, classes: dict[str, bool], mod_id: str,
-            ownership: dict[str, Any]) -> dict[str, Any]:
-    """The cost of the gene that `mod_id` carries as `classes` ({dotted name: is it in a jar}), from the recording's
-    `JAVA_SAMPLE` and `NATIVE_SAMPLE` events."""
+def measure(samples: list[Sample], read_failure: str | None, classes: dict[str, bool], mod_id: str,
+            ownership: dict[str, Any], *, lost: int = 0) -> dict[str, Any]:
+    """The cost of the gene that `mod_id` carries as `classes` ({dotted name: is it in a jar}), from the recording's samples.
+    `lost`: how often the recorder says it dropped data."""
     result: dict[str, Any] = {"mod_id": mod_id, "classes": sorted(classes), "metric": "execution_samples", "limitations": list(LIMITATIONS)}
     if not classes:
         return {**result, "verdict": "NOT_RUN", "reasons": ["the gene carries no class, so it has no execution samples of its own"]}
@@ -146,7 +143,7 @@ def measure(events: list[dict[str, Any]], read_failure: str | None, classes: dic
         return {**result, "verdict": "UNKNOWN", "java": None, "native": None,
                 "reasons": [f"reading the samples failed: {read_failure}", *reasons]}
     wanted = frozenset(classes)
-    java = _count([event for event in events if event.get("type") == JAVA_SAMPLE], wanted)
-    native = _count([event for event in events if event.get("type") == NATIVE_SAMPLE], wanted)
-    reasons += _sample_reasons(java, native)
+    java = _count([sample for sample in samples if sample.kind == JAVA_SAMPLE], wanted)
+    native = _count([sample for sample in samples if sample.kind == NATIVE_SAMPLE], wanted)
+    reasons += _sample_reasons(java, native, lost)
     return {**result, "verdict": "UNKNOWN" if reasons else "PASS", "reasons": reasons, "java": java, "native": native}
