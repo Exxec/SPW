@@ -247,7 +247,7 @@ class RealRecordingTests(unittest.TestCase):
             game.kill()
             game.wait()
             self.assertTrue(chunks, f"no recording; java ended with {game.returncode}: {said.read_text(errors='replace')[:1000]}")
-            chunk = chunks[0]
+            chunk = sorted((root / "repo").glob("*/*.jfr"))[-1]  # named by time; JDK 17 closes a first one when the recording starts
             reading = read_samples(tools / f"java{suffix}", chunk)
             data = chunk.read_bytes()
             size = int.from_bytes(data[8:16], "big")
