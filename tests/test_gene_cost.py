@@ -235,7 +235,7 @@ class RealRecordingTests(unittest.TestCase):
             (root / "FxSpawner.java").write_text(DEEP.replace("+ 2000", "+ 120000"), encoding="utf-8")
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
             game = subprocess.Popen([str(tools / f"java{suffix}"), "-XX:StartFlightRecording=settings=profile", "-XX:FlightRecorderOptions=repository="
-                                     + str(root / "repo") + ",preserve-repository=true", "-cp", str(root), "data.scripts.Host"],
+                                     + str(root / "repo"), "-cp", str(root), "data.scripts.Host"],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             chunks: list[Path] = []
             deadline = time.monotonic() + 60  # a slow runner had no recording yet after 5 s
