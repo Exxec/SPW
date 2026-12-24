@@ -232,15 +232,21 @@ class RealRecordingTests(unittest.TestCase):
         tools, suffix = Path(JAVAC).parent, Path(JAVAC).suffix
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             root = Path(folder)
-            (root / "FxSpawner.java").write_text(DEEP.replace("+ 2000", "+ 60000"), encoding="utf-8")
+            (root / "FxSpawner.java").write_text(DEEP.replace("+ 2000", "+ 120000"), encoding="utf-8")
             subprocess.run([JAVAC, "-d", str(root), str(root / "FxSpawner.java")], check=True, capture_output=True)
             game = subprocess.Popen([str(tools / f"java{suffix}"), "-XX:StartFlightRecording=settings=profile", "-XX:FlightRecorderOptions=repository="
                                      + str(root / "repo") + ",preserve-repository=true", "-cp", str(root), "data.scripts.Host"],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(5)
+            chunks: list[Path] = []
+            deadline = time.monotonic() + 60  # a slow runner had no recording yet after 5 s
+            while not chunks and game.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.5)
+                chunks = list((root / "repo").glob("*/*.jfr"))
+            time.sleep(5)  # samples, and a flush of them (one a second)
             game.kill()
             game.wait()
-            chunk = next((root / "repo").glob("*/*.jfr"))
+            self.assertTrue(chunks, f"no recording; java ended with {game.returncode}")
+            chunk = chunks[0]
             reading = read_samples(tools / f"java{suffix}", chunk)
             data = chunk.read_bytes()
             size = int.from_bytes(data[8:16], "big")
