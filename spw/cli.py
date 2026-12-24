@@ -144,7 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
     gene_cost.add_argument("recording", type=Path, help="path to a .jfr recording of a session with the gene in play")
     gene_cost.add_argument("--gene", type=Path, required=True, help="the gene's manifest (BridgeForge's gene.json, schema 4)")
     gene_cost.add_argument("--output", type=Path, default=Path("spw-artifacts"))
-    gene_cost.add_argument("--java", type=Path, required=True, help="java executable of a JDK 17 or newer, at least as new as the game's Java, which reads the recording")
+    gene_cost.add_argument("--java", type=Path, required=True, help="java executable of a JDK 25 or newer, at least as new as the game's Java, which reads the recording")
     gene_cost.add_argument("--mod", required=True, help="id of the mod that carried the gene in the session")
     gene_cost.add_argument("--mod-ownership", type=Path, required=True, help="mod-ownership.json from `spw inventory` of the same session, to make sure the samples are this mod's")
     gene_cost.add_argument("--game-version", default=None, help="the game build of the session (default: not stated)")

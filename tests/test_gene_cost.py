@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -208,7 +209,13 @@ class Host {
 """
 
 
-@unittest.skipUnless(JAVAC, "needs a JDK (JAVA_HOME or PATH)")
+def _jdk_feature() -> int:
+    said = subprocess.run([JAVAC, "-version"], capture_output=True, text=True, check=False) if JAVAC else None
+    found = re.search(r"javac (\d+)", said.stdout + said.stderr) if said else None
+    return int(found.group(1)) if found else 0
+
+
+@unittest.skipUnless(_jdk_feature() >= 25, "needs a JDK 25 or newer (JAVA_HOME or PATH)")
 class RealRecordingTests(unittest.TestCase):
     def test_a_gene_class_far_down_the_stack_is_found(self) -> None:
         """`jfr print` gives 5 frames by default: a class 20 calls up from the work was in 0 of 374 samples."""
@@ -247,7 +254,7 @@ class RealRecordingTests(unittest.TestCase):
             game.kill()
             game.wait()
             self.assertTrue(chunks, f"no recording; java ended with {game.returncode}: {said.read_text(errors='replace')[:1000]}")
-            chunk = sorted((root / "repo").glob("*/*.jfr"))[-1]  # named by time; JDK 17 closes a first one when the recording starts
+            chunk = sorted((root / "repo").glob("*/*.jfr"))[-1]  # named by time
             reading = read_samples(tools / f"java{suffix}", chunk)
             data = chunk.read_bytes()
             size = int.from_bytes(data[8:16], "big")

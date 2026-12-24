@@ -40,6 +40,11 @@ public final class StackSamples {
     }
 
     public static void main(String[] args) throws Exception {
+        if (Runtime.version().feature() < 25) {
+            // On the Windows runner's older default JDK the recording of a killed JVM read as a closed one (2026-12-24).
+            System.err.println("StackSamples needs JDK 25 or newer; this is " + Runtime.version());
+            System.exit(3);
+        }
         try (PrintWriter out = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8)))) {
             new StackSamples(out).run(Path.of(args[0]));
         }
