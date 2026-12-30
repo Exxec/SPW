@@ -1,0 +1,85 @@
+{
+  "schema_version": "spw-measured-run-1",
+  "run_id": "PERF-1",
+  "scenario": {
+    "id": "eagle-duel",
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "environment": {
+    "game_build": "0.98.5a-RC10",
+    "java_version": "25.0.4",
+    "launcher": {
+      "run.bat": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "prepatcher": null,
+    "machine": "a-computer",
+    "mods": {
+      "m": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  },
+  "measures": [
+    {
+      "subject": {
+        "kind": "scenario",
+        "id": "eagle-duel"
+      },
+      "unit": "ms",
+      "metric": "campaign_frame_ms_mean",
+      "value": null,
+      "missing": "the log has no campaign frame line"
+    },
+    {
+      "subject": {
+        "kind": "scenario",
+        "id": "eagle-duel"
+      },
+      "unit": "ms",
+      "metric": "campaign_frame_ms_p95_worst_day",
+      "value": null,
+      "missing": "the log has no campaign frame line"
+    },
+    {
+      "subject": {
+        "kind": "hull",
+        "id": "eagle"
+      },
+      "unit": "ms",
+      "metric": "campaign_frame_ms_mean",
+      "value": null,
+      "missing": "the log has no campaign frame line"
+    },
+    {
+      "subject": {
+        "kind": "hull",
+        "id": "eagle"
+      },
+      "unit": "ms",
+      "metric": "campaign_frame_ms_p95_worst_day",
+      "value": null,
+      "missing": "the log has no campaign frame line"
+    },
+    {
+      "subject": {
+        "kind": "scenario",
+        "id": "one"
+      },
+      "unit": "ms",
+      "metric": "duel_frame_ms_mean",
+      "value": 18.5,
+      "samples": 540
+    },
+    {
+      "subject": {
+        "kind": "hull",
+        "id": "eagle"
+      },
+      "unit": "ms",
+      "metric": "duel_frame_ms_mean",
+      "value": 18.5,
+      "samples": 540
+    }
+  ],
+  "limitations": [
+    "The game holds 60 frames a second, so work that fits into 16.7 ms does not show in a frame time."
+  ]
+}

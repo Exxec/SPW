@@ -102,6 +102,27 @@ This is the piece that stops "I changed something and it feels faster" from beco
 
 Always pass `--experiment-variable` when you know what you changed — otherwise an intentional change registers as unexplained drift.
 
+### 4b. Judging a change against a budget
+
+```powershell
+spw measured-run .\capture-1 --run-id R1 --scenario .\day1.json --output .\runs\R1.json
+spw budget .\budget.json --before .\runs\B1.json .\runs\B2.json .\runs\B3.json --after .\runs\R1.json .\runs\R2.json .\runs\R3.json --changed mods.mymod
+```
+
+You write the budgets: for a mod, a hull or a whole scenario, the highest value you allow (`limit`), the highest growth over the runs before the change (`growth`, `0.1` is a tenth), or both.
+
+```json
+{"schema_version": "spw-performance-budget-1", "budgets": [
+  {"subject": {"kind": "scenario", "id": "day1"}, "metric": "frame_ms_p95", "unit": "ms", "limit": 16.7, "growth": 0.1}]}
+```
+
+A measured run (`spw-measured-run-1`) is one played session. `spw measured-run` makes one from a capture (each mod's share of the attributed samples); BridgeForge's `measured-run` makes one from a run's log (frame times). The game holds 60 frames a second, so a frame-time budget needs a scenario heavy enough to take more than 16.7 ms: below that nothing shows. A session is one sample, however many frames it holds. Each budget reads:
+- `OVER` or `WITHIN`: the whole 95% confidence interval lies on that side of the budget.
+- `INCONCLUSIVE`: it does not, or there are fewer than three runs. Play more.
+- `NO_DATA`: a run lacks the number, with the reason. It is never taken as zero.
+
+Runs of different versions of a scenario, or with a difference in their environment that `--changed` does not name, are refused. Exit code: 0 within, 1 over, 3 undecided, 2 not usable.
+
 ### 5. Crash log parsing
 
 ```powershell

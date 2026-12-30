@@ -33,6 +33,9 @@ py -3 -m spw analyze .\artifacts\profile.jfr --mod-ownership .\artifacts\mod-own
 # Count one BridgeForge gene's samples apart from its host mod's (self and inclusive, per thread).
 py -3 -m spw gene-cost .\artifacts\profile.jfr --gene .\gene.json --mod host_mod_id --mod-ownership .\artifacts\mod-ownership.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
 
+# Judge played runs against performance budgets you wrote (docs/USAGE_GUIDE.md, 4b).
+py -3 -m spw budget .\budget.json --before .\runs\B1.json .\runs\B2.json .\runs\B3.json --after .\runs\A1.json .\runs\A2.json .\runs\A3.json --changed mods.mymod
+
 # Apply the comparability gate to two prior artifact directories.
 py -3 -m spw compare .\before-artifacts .\after-artifacts --output .\comparison
 

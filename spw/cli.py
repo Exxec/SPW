@@ -11,6 +11,7 @@ from pathlib import Path
 from . import __version__
 from .atomic_io import atomic_write_text
 from .analysis import run_analysis, write_analysis_artifacts
+from . import budget as budgets
 from .benchmark import load_scenario_manifest, run_benchmark
 from .capture import DEFAULT_LEVEL, run_attach_capture, run_launch_capture
 from .capture_levels import LEVELS
@@ -148,6 +149,20 @@ def build_parser() -> argparse.ArgumentParser:
     gene_cost.add_argument("--mod", required=True, help="id of the mod that carried the gene in the session")
     gene_cost.add_argument("--mod-ownership", type=Path, required=True, help="mod-ownership.json from `spw inventory` of the same session, to make sure the samples are this mod's")
     gene_cost.add_argument("--game-version", default=None, help="the game build of the session (default: not stated)")
+
+    budget = subcommands.add_parser("budget", help="judge measured runs of one scenario against performance budgets for mods, hulls or the whole scenario, with confidence intervals")
+    budget.add_argument("budgets", type=Path, help="the budgets, a file you wrote (spw-performance-budget-1)")
+    budget.add_argument("--before", type=Path, nargs="+", default=[], metavar="RUN", help="measured runs before the change (spw-measured-run-1); needed for a budget on growth")
+    budget.add_argument("--after", type=Path, nargs="+", required=True, metavar="RUN", help="measured runs to judge, each played on its own")
+    budget.add_argument("--changed", action="append", default=[], metavar="NAME", help="what was changed on purpose between the two, as named in the runs' environment, e.g. mods.mymod; may be repeated")
+    budget.add_argument("--output", type=Path, default=None, help="also write the result here, as JSON")
+    budget.add_argument("--json", action="store_true")
+
+    measured = subcommands.add_parser("measured-run", help="turn one capture's artifacts into a measured run for `spw budget`: each mod's share of the attributed samples")
+    measured.add_argument("artifacts", type=Path, help="artifacts directory of `spw diagnose`, or of `spw analyze` into the directory `spw inventory` wrote")
+    measured.add_argument("--run-id", required=True)
+    measured.add_argument("--scenario", type=Path, required=True, help="the file that describes the scenario that was played; its name and hash bind the run to it")
+    measured.add_argument("--output", type=Path, required=True, help="the file to write")
 
     compare = subcommands.add_parser("compare", help="apply the comparability gate to two prior artifact directories")
     compare.add_argument("snapshot_a", type=Path, help="artifacts directory from a prior `spw inventory`/`spw capture` run")
@@ -412,6 +427,37 @@ def _run_gene_cost(args: argparse.Namespace) -> int:
             print(f"  {thread}: {row['inclusive']} of {row['samples']} samples with a gene class in the stack, {row['self']} in the gene's own code")
     print(f"Written: {target}")
     return 0 if verdict in ("PASS", "NOT_RUN") else 1
+
+
+def _run_budget(args: argparse.Namespace) -> int:
+    try:
+        result = budgets.judge(budgets.read_budgets(args.budgets), [budgets.read_run(path) for path in args.before], [budgets.read_run(path) for path in args.after], args.changed)
+        if args.output:
+            target = args.output.expanduser().resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            write_json(target, result)
+    except (budgets.BudgetError, OSError) as exc:
+        print(f"spw: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2) + "\n" if args.json else budgets.render(result), end="")
+    return budgets.exit_code(result)
+
+
+def _run_measured_run(args: argparse.Namespace) -> int:
+    report = args.artifacts / "performance-report.json"
+    if not report.is_file() or not args.scenario.is_file():
+        print(f"spw: no such file: {args.scenario if report.is_file() else report}", file=sys.stderr)
+        return 2
+    try:
+        run = budgets.run_of_capture(_load_json(report), _load_snapshot(args.artifacts), run_id=args.run_id, scenario=args.scenario.stem, scenario_sha256=_hash_file(args.scenario) or "")
+        target = args.output.expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_json(target, run)
+    except (budgets.BudgetError, OSError) as exc:
+        print(f"spw: {exc}", file=sys.stderr)
+        return 2
+    print(f"Measured run: {args.output} ({len(run['measures'])} mods)")
+    return 0
 
 
 def _run_compare(args: argparse.Namespace) -> int:
@@ -789,6 +835,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_analyze(args)
     if args.command == "gene-cost":
         return _run_gene_cost(args)
+    if args.command == "budget":
+        return _run_budget(args)
+    if args.command == "measured-run":
+        return _run_measured_run(args)
     if args.command == "compare":
         return _run_compare(args)
     if args.command == "benchmark":
