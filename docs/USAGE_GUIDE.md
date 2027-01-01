@@ -5,8 +5,8 @@ A practical, task-oriented walkthrough of the `spw` CLI. For *why* it's built th
 ## Requirements
 
 - Python 3.15+
-- A JDK whose `bin/` contains `jcmd` and `jfr` (the same JDK Starsector's `java` executable ships with, or points at, usually works). SPW shells out to these — it does not read JFR files with a bundled parser.
-- Windows is the only platform this has been exercised on so far (GPU/driver fingerprinting in particular is Windows-only via PowerShell CIM).
+- A JDK whose `bin/` contains `jcmd` and `jfr` (the same JDK Starsector's `java` executable ships with, or points at, usually works). SPW shells out to these — it does not read JFR files with a bundled parser. `gene-cost` needs a JDK 25 or newer, at least as new as the game's Java.
+- Real captures have been made only on Windows so far; the unit tests also run on Ubuntu (GPU/driver fingerprinting in particular is Windows-only via PowerShell CIM).
 
 Install in editable mode from the repo root:
 
@@ -14,15 +14,18 @@ Install in editable mode from the repo root:
 py -3 -m pip install -e .
 ```
 
-This registers an `spw` console script; every example below also works as `py -3 -m spw ...` without installing.
+This registers an `spw` console script; every example below also works as `py -3 -m spw ...` without installing. `py -3` must start Python 3.15 or newer (`py -3 --version` shows it); if not, use the full path to that version's `python.exe`.
 
-## The five things SPW can tell you
+## What SPW can tell you
 
 1. **What's actually installed** (`inventory`) — mods, their declared vs. actual compatibility, Java runtime details, Fast Rendering/Mikohime/Prepatcher presence, GPU/driver info, core-file integrity against a baseline.
 2. **What happened during a play session** (`capture` + `analyze`) — CPU samples, allocation pressure, GC pauses, per-thread activity, attributed to specific mod jars where the evidence supports it.
 3. **Whether two runs are honestly comparable** (`compare`) — a gate that refuses to let you draw "mod X is slow" conclusions from two runs that also differ in JVM flags, enabled mods, or GPU driver state.
 4. **What crashed** (`crash-logs`) — parses `hs_err_pid*.log` files Starsector/the JVM already writes, no capture needed.
-5. **All of the above in one command** (`diagnose`) — the pipeline most people should reach for first.
+5. **Whether a change keeps within a budget you wrote** (`measured-run` + `budget`) — see 4b below.
+6. **What one BridgeForge gene costs** (`gene-cost`) — its samples, apart from those of the mod that carries it; see 4c below.
+
+`diagnose` runs 1 and 2 in one command (and 3, when you name an earlier run) — the pipeline most people should reach for first.
 
 ## Quick start: one-shot diagnosis
 
@@ -122,6 +125,14 @@ A measured run (`spw-measured-run-1`) is one played session. `spw measured-run` 
 - `NO_DATA`: a run lacks the number, with the reason. It is never taken as zero.
 
 Runs of different versions of a scenario, or with a difference in their environment that `--changed` does not name, are refused. Exit code: 0 within, 1 over, 3 undecided, 2 not usable.
+
+### 4c. What one gene costs
+
+```powershell
+spw gene-cost .\artifacts\profile.jfr --gene .\gene.json --mod host_mod_id --mod-ownership .\artifacts\mod-ownership.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
+```
+
+`gene.json` is the manifest of a piece BridgeForge put into another mod (`--mod`). SPW counts the samples in the gene's own classes (self) and those with such a class anywhere in the stack (inclusive), per thread, and writes `gene-cost-<identity>.json`. What the recording cannot show reads `UNKNOWN`, not zero.
 
 ### 5. Crash log parsing
 

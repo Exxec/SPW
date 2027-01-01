@@ -1,6 +1,6 @@
 # Sister repository interchange design (2026-09-27)
 
-Status: SPW-side producers implemented (`mod-identity.json`, `performance-report.json`; see the roadmap checkpoint of 2026-09-27); consumer ingestion and a real performance round trip remain open. SPW remains an independent read-only profiler. BridgeForge and VoidSmith import only explicit local artifacts; neither becomes a runtime dependency.
+Status: SPW-side producers implemented (`mod-identity.json`, `performance-report.json`; see the roadmap checkpoint of 2026-09-27); VoidSmith read a real identity file on 2026-10-20 (151 of 160 mods matched, 9 UNKNOWN); BridgeForge's ingestion and a real performance round trip remain open. SPW remains an independent read-only profiler. BridgeForge and VoidSmith import only explicit local artifacts; neither becomes a runtime dependency.
 
 ## Versioned performance export for BridgeForge
 

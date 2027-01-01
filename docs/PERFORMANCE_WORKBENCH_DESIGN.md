@@ -140,7 +140,7 @@ Before SPW reports a delta, it compares the two environment fingerprints. It ret
 | `PARTIALLY_CONTROLLED` | A reported delta is useful but one or more material variables changed; every changed variable is listed. |
 | `NOT_COMPARABLE` | The run cannot support a direct performance-improvement claim. |
 
-Changing Java major version, GC/JIT settings, launch mode, Fast Rendering state, core-integrity state, enabled-mod set/order, scenario, or capture settings is material by default. Users may explicitly define an A/B experiment that changes one of these variables; the report then calls it an experiment rather than attributing the result to an unrelated mod.
+Changing Java major version, GC/JIT settings, launch mode, Fast Rendering state, core-integrity state, enabled-mod set/order, GPU or driver, scenario, or capture settings is material by default. Users may explicitly define an A/B experiment that changes one of these variables; the report then calls it an experiment rather than attributing the result to an unrelated mod.
 
 When several material variables change, SPW must state that causal attribution is not possible and propose a matrix of controlled runs. For example, changing Java and Fast Rendering calls for Java-17/Java-27 × FR-off/FR-on runs before reporting an isolated Java or FR effect. Prepatching, resource-cache state, and large-page configuration are independently tracked variables, not hidden implementation details.
 
@@ -231,13 +231,14 @@ Limitations: causation has not been experimentally isolated
 
 ## Bridgeforge interoperability
 
-The only planned shared surface is a small, independent `shared-schema` package or copied JSON Schema documents:
+The only shared surface is a few versioned JSON files:
 
 ```text
-environment.schema.json
-mod-inventory.schema.json
-jar-ownership.schema.json
-report-metadata.schema.json
+mod-identity.json          written by SPW
+performance-report.json    written by SPW
+gene-cost-<identity>.json  written by SPW
+gene.json                  written by BridgeForge; its contract is pinned in bridgeforge-pins/
+spw-measured-run-1         one played run, written by either
 ```
 
 SPW may emit a performance finding that Bridgeforge presents as a **modernization opportunity**. Bridgeforge may provide a patched-build identifier that SPW uses as a comparison label. Neither tool imports the other’s codebase, requires the other at runtime, or treats performance evidence as proof that a migration is behaviorally correct.
