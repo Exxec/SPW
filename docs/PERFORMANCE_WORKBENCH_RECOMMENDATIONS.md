@@ -1,5 +1,7 @@
 # Recommendations for additional roadmap features
 
+Status: 12 of these 15 are done, 5 and 8 in part, and 15 is not started; the [progress log](PERFORMANCE_WORKBENCH_PROGRESS_LOG.md) has the table. Each gap below reads as it did when it was written.
+
 These are candidate additions to [PERFORMANCE_WORKBENCH_ROADMAP.md](PERFORMANCE_WORKBENCH_ROADMAP.md), not committed scope. Each includes the gap it addresses and why it fits SPW's evidence-first, offline, non-destructive contract. None of these should be started before the numbered roadmap they extend.
 
 ## 1. Driver/GPU version as a comparability-gate variable

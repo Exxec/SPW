@@ -8,7 +8,7 @@ Licensed under the GNU General Public License v3.0 (or later) — see [LICENSE](
 
 ## Run
 
-Requires Python 3.15+ (`requires-python = ">=3.15"`) and a JDK with `jcmd`/`jfr` (used to control and read back Java Flight Recorder). Optionally install from the repo root with `py -3 -m pip install -e .` to get an `spw` console script; every example below also works as `py -3 -m spw ...` without installing.
+Requires Python 3.15+ (`requires-python = ">=3.15"`) and a JDK with `jcmd`/`jfr` (used to control and read back Java Flight Recorder). Optionally install from the repo root with `py -3 -m pip install -e .` to get an `spw` console script; every example below also works as `py -3 -m spw ...` without installing. `py -3` must start Python 3.15 or newer (`py -3 --version` shows it); if not, use the full path to that version's `python.exe`.
 
 The fastest path is the V1.0 pipeline, which chains every stage below into one command:
 
@@ -32,6 +32,9 @@ py -3 -m spw analyze .\artifacts\profile.jfr --mod-ownership .\artifacts\mod-own
 
 # Count one BridgeForge gene's samples apart from its host mod's (self and inclusive, per thread).
 py -3 -m spw gene-cost .\artifacts\profile.jfr --gene .\gene.json --mod host_mod_id --mod-ownership .\artifacts\mod-ownership.json --java "C:\path\to\jdk\bin\java.exe" --output .\artifacts
+
+# Turn one capture's artifacts into a measured run for `spw budget`.
+py -3 -m spw measured-run .\artifacts --run-id A1 --scenario .\day1.json --output .\runs\A1.json
 
 # Judge played runs against performance budgets you wrote (docs/USAGE_GUIDE.md, 4b).
 py -3 -m spw budget .\budget.json --before .\runs\B1.json .\runs\B2.json .\runs\B3.json --after .\runs\A1.json .\runs\A2.json .\runs\A3.json --changed mods.mymod
